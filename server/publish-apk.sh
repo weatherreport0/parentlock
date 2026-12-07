@@ -7,7 +7,9 @@ source "$HERE/deploy.env"
 KEY="${PARENTLOCK_SSH_KEY/#\~/$HOME}"
 O=(-i "$KEY" -o IdentitiesOnly=yes -o LogLevel=ERROR)
 APK="$HERE/../android/parentlock.apk"
-AAPT="$LOCALAPPDATA/Android/Sdk/build-tools/36.1.0/aapt2.exe"
+SDK="${ANDROID_HOME:-$HERE/../.tools/android-sdk}"
+[ -d "$SDK" ] || SDK="$LOCALAPPDATA/Android/Sdk"
+AAPT="$SDK/build-tools/36.1.0/aapt2.exe"
 VER=$("$AAPT" dump badging "$APK" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
 echo "$VER" > "$HERE/app.version"
 scp "${O[@]}" "$APK" "$PARENTLOCK_HOST:/opt/parentlock/app.apk"

@@ -93,10 +93,20 @@ flowchart LR
 
 ### Что понадобится
 - Android-телефон с Android 11 или новее, который можно сбросить до заводских.
-- Компьютер с Android SDK (build-tools 36.1, platform android-36) и JDK 17+, например из Android Studio.
+- Компьютер с Windows. Android Studio не нужна: достаточно JDK 17+ и Android command-line tools (см. шаг 1).
 - Сервер с Ubuntu 22.04/24.04 и nginx. Своё доменное имя не обязательно: подойдёт бесплатное `<ip-через-дефисы>.sslip.io`.
 
 ### 1. Собрать приложение
+Один раз подготовьте инструменты в папке `.tools` проекта (она в git не попадает):
+1. Распакуйте JDK 21 ([Eclipse Temurin](https://adoptium.net/), zip) в `.tools\` — получится `.tools\jdk-21…`.
+2. Распакуйте [Android command-line tools](https://developer.android.com/studio#command-line-tools-only) так, чтобы получилось `.tools\android-sdk\cmdline-tools\latest\bin`.
+3. Поставьте сборочные инструменты и платформу Android 16:
+   ```powershell
+   .\android\setup-sdk.ps1
+   ```
+Если у вас уже есть Android Studio или SDK, скрипты найдут их сами (`JAVA_HOME`, `ANDROID_HOME`, JBR Android Studio).
+
+Сборка:
 ```powershell
 .\android\build.ps1
 ```

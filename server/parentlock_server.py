@@ -31,7 +31,7 @@ DEFAULT_CONFIG = {
 }
 FLAGS = ("locked", "filter", "play_free", "apk", "debug", "accounts", "vpn", "dns")
 PERM_GROUPS = ("camera", "mic", "location", "contacts", "phone", "sms", "media")
-COMMAND_TYPES = {"bonus", "free", "play", "locate", "notify", "ring", "uninstall", "update"}
+COMMAND_TYPES = {"bonus", "free", "play", "locate", "notify", "ring", "uninstall", "update", "setup_off"}
 APK_PATH = HERE / "app.apk"
 SESSION_DAYS = 30
 MAX_BODY = 512 * 1024
@@ -214,6 +214,12 @@ def api_sync(body):
     db.execute("DELETE FROM locations WHERE ts < ?", (now_ms() - 30 * 86400_000,))
 
     rows = db.execute("SELECT id, body FROM commands ORDER BY id").fetchall()
+    # An app update restarts the app, so commands after it wait for the next sync
+    # (the new version may be the one that understands them).
+    for i, (_, b) in enumerate(rows):
+        if json.loads(b).get("type") == "update":
+            rows = rows[:i + 1]
+            break
     db.execute("DELETE FROM commands WHERE id <= ?", (rows[-1][0],)) if rows else None
     return 200, {"ver": ver, "config": cfg, "commands": [json.loads(b) for _, b in rows]}
 

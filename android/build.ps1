@@ -1,11 +1,10 @@
 # Builds parentlock.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
-$sdk = "$env:LOCALAPPDATA\Android\Sdk"
+. "$PSScriptRoot\find-jdk.ps1"   # sets JAVA_HOME and $sdk
 $bt = "$sdk\build-tools\36.1.0"
 $jar = "$sdk\platforms\android-36\android.jar"
-$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+if (-not (Test-Path $jar)) { throw "Нет Android SDK в $sdk. Запустите .\android\setup-sdk.ps1" }
 
 $out = Join-Path $here 'build'
 $vc = [int](((Get-Date).ToUniversalTime() - [datetime]'2026-01-01').TotalMinutes)

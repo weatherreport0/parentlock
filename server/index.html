@@ -90,7 +90,11 @@
       <div class="bar"><div id="usedBar" style="width:0"></div></div>
       <p class="muted" id="usedLine"></p>
       <p class="muted" id="deviceLine"></p>
-      <p class="muted hidden" id="setupWarn">⚠️ На телефоне включён режим настройки: Play Маркет, установка APK и отладка открыты. Выключите его в «Защите» на телефоне, когда закончите.</p>
+      <div class="hidden" id="setupWarn">
+        <p class="muted">⚠️ На телефоне включён режим настройки: открыты Play Маркет, установка APK, аккаунты,
+          VPN, DNS и отладка через компьютер. Сын может ставить что угодно.</p>
+        <button class="primary" data-cmd="setup_off" data-min="1">Выключить режим настройки</button>
+      </div>
     </section>
 
     <section data-shot="actions" class="card">
@@ -414,7 +418,8 @@ document.addEventListener('click', e => {
   if (!b) return;
   if (b.dataset.cmd) {
     const names = {bonus:'Добавлено ' + b.dataset.min + ' мин', free:'Ограничения сняты на час',
-                   play:'Play Маркет откроется на 15 мин', ring:'Телефон зазвонит на 30 секунд'};
+                   play:'Play Маркет откроется на 15 мин', ring:'Телефон зазвонит на 30 секунд',
+                   setup_off:'Режим настройки выключится'};
     act(() => api('/api/command', {type: b.dataset.cmd, min: +b.dataset.min}), names[b.dataset.cmd] + '. Телефон применит в течение минуты.');
   } else if (b.dataset.more) {
     openApps.has(b.dataset.more) ? openApps.delete(b.dataset.more) : openApps.add(b.dataset.more);

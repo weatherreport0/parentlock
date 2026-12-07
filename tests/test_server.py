@@ -89,6 +89,23 @@ try:
     r = post("/api/sync", {"base_ver": 0, "state": {"day": "2026-11-22"}}, token=tok)
     assert [c["type"] for c in r["commands"]] == ["ring", "uninstall"] and r["commands"][1]["pkg"] == "com.x", r
 
+    # commands after an app update wait for the next sync
+    apk = os.path.join(os.path.dirname(SRV), "app.apk")
+    created = not os.path.exists(apk)
+    if created:
+        open(apk, "wb").write(b"fake")
+    try:
+        post("/api/command", {"type": "locate"})
+        post("/api/command", {"type": "update"})
+        post("/api/command", {"type": "setup_off"})
+        r = post("/api/sync", {"base_ver": 0, "state": {"day": "2026-11-22"}}, token=tok)
+        assert [c["type"] for c in r["commands"]] == ["locate", "update"], r["commands"]
+        r = post("/api/sync", {"base_ver": 0, "state": {"day": "2026-11-22"}}, token=tok)
+        assert [c["type"] for c in r["commands"]] == ["setup_off"], r["commands"]
+    finally:
+        if created:
+            os.remove(apk)
+
     # second parent
     d = post("/api/dashboard"); assert d["me"] == 1 and d["hasSecond"] is False
     post("/api/password2", {"current": "wrong", "new": "secondpass1"}, expect=403)

@@ -16,3 +16,6 @@ server/app.apk
 *.sqlite
 *.sqlite-*
 __pycache__/
+
+# local build tools (JDK, Android SDK)
+.tools/

@@ -229,6 +229,13 @@ final class Sync {
             case "locate":
                 locate(c);
                 break;
+            case "setup_off":
+                if (Policy.setupMode(c)) {
+                    Policy.prefs(c).edit().putBoolean("setup", false).apply();
+                    Policy.applyAll(c);
+                    event(c, "Режим настройки выключен с сайта");
+                }
+                break;
             case "ring":
                 Remote.ring(c);
                 break;
