@@ -40,7 +40,53 @@ public class GuardService extends Service {
                 Sync.event(c, "Батарея садится: " + b + "%");
             } else if (Intent.ACTION_SHUTDOWN.equals(a)) {
                 Sync.event(c, "Телефон выключается");
+            } else if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
+                Sync.event(c, "Поставлен на зарядку (" + battery(c) + "%)", "power");
+            } else if (Intent.ACTION_POWER_DISCONNECTED.equals(a)) {
+                Sync.event(c, "Снят с зарядки (" + battery(c) + "%)", "power");
+            } else if (Intent.ACTION_USER_PRESENT.equals(a) || Intent.ACTION_SCREEN_ON.equals(a)) {
+                new Thread(() -> Enforcer.tick(c)).start(); // re-check rules the moment the phone is picked up
             }
+        }
+    };
+
+    private static int battery(Context c) {
+        return c.getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+    }
+
+    /** Reports network changes: Wi-Fi name, mobile data, VPN on, no internet. */
+    private final android.net.ConnectivityManager.NetworkCallback net = new android.net.ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities caps) {
+            report(describe(caps));
+        }
+
+        @Override
+        public void onLost(android.net.Network n) {
+            report("Нет интернета");
+        }
+
+        private String describe(android.net.NetworkCapabilities caps) {
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return "VPN включён";
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
+                String ssid = null;
+                try {
+                    @SuppressWarnings("deprecation")
+                    android.net.wifi.WifiInfo wi = getSystemService(android.net.wifi.WifiManager.class).getConnectionInfo();
+                    if (wi != null) ssid = wi.getSSID();
+                } catch (Exception ignored) { }
+                if (ssid != null) ssid = ssid.replace("\"", "");
+                return "Wi-Fi" + (ssid == null || ssid.isEmpty() || ssid.contains("unknown") ? "" : ": " + ssid);
+            }
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) return "Мобильный интернет";
+            return "Другая сеть";
+        }
+
+        private void report(String what) {
+            String last = Config.p(GuardService.this).getString("net_last", "");
+            if (what.equals(last)) return;
+            Config.p(GuardService.this).edit().putString("net_last", what).apply();
+            Sync.event(GuardService.this, "Сеть: " + what, what.startsWith("VPN") ? "bypass" : "net");
         }
     };
 
@@ -85,7 +131,16 @@ public class GuardService extends Service {
         IntentFilter g = new IntentFilter();
         g.addAction(Intent.ACTION_BATTERY_LOW);
         g.addAction(Intent.ACTION_SHUTDOWN);
+        g.addAction(Intent.ACTION_POWER_CONNECTED);
+        g.addAction(Intent.ACTION_POWER_DISCONNECTED);
+        g.addAction(Intent.ACTION_USER_PRESENT);
+        g.addAction(Intent.ACTION_SCREEN_ON);
         registerReceiver(receiver, g, Context.RECEIVER_EXPORTED);
+        try {
+            getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(net);
+        } catch (Exception e) {
+            Log.w(Policy.TAG, "network callback", e);
+        }
 
         running = true;
         loop = new Thread(this::runTicks, "guard-loop");
@@ -105,6 +160,8 @@ public class GuardService extends Service {
         if (loop != null) loop.interrupt();
         if (syncLoop != null) syncLoop.interrupt();
         try { unregisterReceiver(receiver); } catch (Exception ignored) { }
+        try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(net); }
+        catch (Exception ignored) { }
         super.onDestroy();
     }
 

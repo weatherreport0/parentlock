@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Защита</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" defer></script>
 <style>
   :root { --bg:#f4f5f7; --card:#fff; --text:#1d1f23; --muted:#6b7078; --line:#e3e5e8;
           --accent:#2f6fde; --ok:#1f9d55; --warn:#c77700; --bad:#d23f3f; }
@@ -45,6 +47,25 @@
   .ev { padding:6px 0; border-top:1px solid var(--line); font-size:14px; }
   .ev:first-child { border-top:0; }
   .hidden { display:none !important; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; margin:10px 0; }
+  .stats div { background:var(--bg); border-radius:10px; padding:8px 10px; font-size:13px; color:var(--muted); }
+  .stats b { display:block; font-size:17px; color:var(--text); }
+  .stats .bad b { color:var(--bad); }
+  .tl { position:relative; height:30px; background:var(--bg); border-radius:6px; overflow:hidden; margin:6px 0 2px; }
+  .tl span { position:absolute; top:0; bottom:0; min-width:2px; }
+  .tl .sleep { background:repeating-linear-gradient(45deg,#7a5cff22 0 6px,transparent 6px 12px); }
+  .tl .scr { top:auto; height:4px; background:var(--muted); opacity:.5; }
+  .ticks { display:flex; justify-content:space-between; font-size:10px; color:var(--muted); }
+  .hours { display:flex; gap:2px; align-items:flex-end; height:70px; margin-top:8px; }
+  .hours div { flex:1; background:var(--accent); border-radius:3px 3px 0 0; min-height:1px; }
+  .hours div.night { background:#7a5cff; }
+  .sess { display:grid; grid-template-columns:92px 12px 1fr auto; gap:8px; align-items:center; font-size:14px; padding:3px 0; }
+  .sess i { width:10px; height:10px; border-radius:3px; display:inline-block; }
+  .leaf { height:300px; border-radius:10px; margin-top:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chips span { background:var(--bg); border-radius:20px; padding:3px 10px; font-size:13px; }
+  .chips button { padding:0 6px; border:0; background:none; color:var(--bad); }
+  .ev.k-bypass { color:var(--bad); } .ev.k-place b, .ev.k-gap { color:var(--warn); }
   .sw { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:10px 0; border-top:1px solid var(--line); }
   .sw:first-of-type { border-top:0; }
   .sw input[type=checkbox] { width:22px; height:22px; flex:none; }
@@ -124,6 +145,11 @@
       <div class="row" style="justify-content:space-between"><h2>Где он</h2>
         <button id="locateBtn">Обновить</button></div>
       <div id="map" class="muted">Местоположение пока не получено</div>
+      <p class="muted" id="mapInfo"></p>
+      <b>Места</b> <span class="muted">— о приходе и уходе будет событие</span>
+      <div id="places" class="muted" style="margin:6px 0">Мест пока нет</div>
+      <div class="row"><button id="addPlaceBtn">Добавить место</button>
+        <span class="muted hidden" id="addPlaceHint">Нажмите на карте, где это место</span></div>
     </section>
 
     <section data-shot="today" class="card">
@@ -191,10 +217,12 @@
       <p class="muted" id="daysAvg"></p>
       <div id="days" class="days"></div>
       <div id="dayDetail" style="margin-top:12px"></div>
+      <div id="dayMore"></div>
     </section>
 
     <section data-shot="events" class="card">
-      <h2>События</h2>
+      <div class="row" style="justify-content:space-between"><h2>События</h2>
+        <div class="row"><button data-evf="imp" class="primary">Важные</button><button data-evf="all">Все</button></div></div>
       <div id="events" class="muted">Пока пусто</div>
     </section>
 
@@ -318,18 +346,22 @@ function render() {
     + old.map(r => `<div class="ev">${r.status === 'approved' ? '✅' : '✖️'} ${r.type === 'time' ? 'Время' : 'Приложение «' + esc(r.text) + '»'} · ${when(r.created)}</div>`).join('')
     : 'Запросов нет';
 
-  // map
+  // map: last position, last 24 h route, places
   const ll = D.lastLocation;
   if (ll) {
-    const d = 0.006;
-    const src = `https://www.openstreetmap.org/export/embed.html?bbox=${ll.lon - d},${ll.lat - d},${ll.lon + d},${ll.lat + d}&layer=mapnik&marker=${ll.lat},${ll.lon}`;
-    if ($('#map').dataset.src !== src) {
-      $('#map').dataset.src = src;
-      $('#map').innerHTML = `<iframe src="${src}"></iframe>
-        <p class="muted">Обновлено ${ago(ll.ts)}, точность ~${Math.round(ll.acc)} м ·
-        <a href="https://yandex.ru/maps/?pt=${ll.lon},${ll.lat}&z=17&l=map" target="_blank" rel="noopener">Открыть в Яндекс Картах</a></p>`;
+    $('#mapInfo').innerHTML = `Обновлено ${ago(ll.ts)}, точность ~${Math.round(ll.acc)} м ·
+      <a href="https://yandex.ru/maps/?pt=${ll.lon},${ll.lat}&z=17&l=map" target="_blank" rel="noopener">Открыть в Яндекс Картах</a>`;
+    if (window.L) {
+      mainMap = drawMap($('#map'), mainMap, D.track.length ? D.track : [ll], c.places, true);
+    } else if (!$('#map').dataset.src) {
+      const d = 0.006;
+      $('#map').dataset.src = '1';
+      $('#map').innerHTML = `<iframe src="https://www.openstreetmap.org/export/embed.html?bbox=${ll.lon - d},${ll.lat - d},${ll.lon + d},${ll.lat + d}&layer=mapnik&marker=${ll.lat},${ll.lon}"></iframe>`;
     }
   }
+  $('#places').innerHTML = c.places.length ? '<div class="chips">' + c.places.map((p, i) =>
+    `<span>📍 ${esc(p.name)} · ${p.r} м<button data-delplace="${i}" title="Удалить">✕</button></span>`).join('') + '</div>'
+    : 'Мест пока нет. Добавьте дом и школу — будут события «пришёл» и «ушёл».';
 
   // usage today
   const u = Object.entries(s.usage || {}).filter(([, ms]) => ms >= 60000).sort((a, b) => b[1] - a[1]).slice(0, 12);
@@ -410,8 +442,142 @@ function render() {
           <div class="bar"><div style="width:${100 * ms / mx2}%"></div></div><span class="muted">${fmt(ms)}</span></div>`).join('')
       : '<div class="muted">По приложениям за этот день данных нет.</div>');
   }
+  loadDay().catch(() => {});
 
-  $('#events').innerHTML = D.events.length ? D.events.map(e => `<div class="ev"><span class="muted">${when(e.ts)}</span> ${esc(e.text)}</div>`).join('') : 'Пока пусто';
+  const evs = D.events.filter(e => evFilter === 'all' || IMPORTANT.has(e.kind));
+  $('#events').innerHTML = evs.length ? evs.slice(0, 60).map(e =>
+    `<div class="ev k-${esc(e.kind)}"><span class="muted">${when(e.ts)}</span> ${esc(e.text)}</div>`).join('') : 'Пока пусто';
+  document.querySelectorAll('[data-evf]').forEach(b => b.className = b.dataset.evf === evFilter ? 'primary' : '');
+}
+
+// ---------------- day details: timeline, hours, sleep, route ----------------
+const IMPORTANT = new Set(['bypass', 'apps', 'place', 'gap', 'time', 'system']);
+let evFilter = 'imp', dayData = null, dayAt = 0, mainMap = null, dayMap = null, addingPlace = false;
+
+async function loadDay(force) {
+  if (!selDay) return;
+  const today = D.days.length ? D.days[0].day : '';
+  if (!force && dayData && dayData.day === selDay && (selDay !== today || Date.now() - dayAt < 60000)) return;
+  const d = await api('/api/day', {day: selDay});
+  if (d.day !== selDay) return;
+  dayData = d; dayAt = Date.now(); renderDay();
+}
+
+function colorOf(p) {
+  let h = 0; for (const ch of p) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h},62%,52%)`;
+}
+
+/** Sleep windows overlapping this day, same rules as the phone (weekend nights = to Sat and Sun). */
+function sleepWindows(t0, c) {
+  const out = [];
+  for (const k of [-1, 0]) {
+    const dow = new Date(dayData.day + 'T12:00').getDay();
+    const wd = (dow + k + 7) % 7, we = wd === 5 || wd === 6;
+    let s = c.sleep_s, e = c.sleep_e;
+    if (we && c.sleep_we_s >= 0 && c.sleep_we_e >= 0) { s = c.sleep_we_s; e = c.sleep_we_e; }
+    if (s < 0 || e < 0 || s === e) continue;
+    const base = t0 + k * 86400000;
+    const a = Math.max(t0, base + s * 60000), b = Math.min(t0 + 86400000, base + (s < e ? e : 1440 + e) * 60000);
+    if (b > a) out.push([a, b]);
+  }
+  return out;
+}
+
+function overlap(a1, a2, b1, b2) { return Math.max(0, Math.min(a2, b2) - Math.max(a1, b1)); }
+
+function renderDay() {
+  const el = $('#dayMore');
+  if (!dayData || dayData.day !== selDay) { el.innerHTML = ''; return; }
+  const L = labels(), c = D.config, allowed = new Set(c.allowed), t0 = dayData.start, span = 86400000;
+  const pct = t => (100 * (t - t0) / span).toFixed(3) + '%';
+  const apps = dayData.sessions.filter(s => s[0] !== '__screen__');
+  const screen = dayData.sessions.filter(s => s[0] === '__screen__');
+  const sleeps = sleepWindows(t0, c);
+  const counted = apps.filter(s => !allowed.has(s[0]));
+  const sleepMs = counted.reduce((a, s) => a + sleeps.reduce((x, w) => x + overlap(s[1], s[2], w[0], w[1]), 0), 0);
+  const screenMs = screen.reduce((a, s) => a + s[2] - s[1], 0);
+  const first = apps.length ? apps[0][1] : null, last = apps.length ? Math.max(...apps.map(s => s[2])) : null;
+
+  if (!dayData.sessions.length && !dayData.track.length) {
+    el.innerHTML = '<p class="muted">Подробной хронологии за этот день нет: она собирается с версии «Защиты» 1.0.4907 и новее.</p>';
+    return;
+  }
+  // hours histogram
+  const hours = new Array(24).fill(0);
+  for (const s of apps) for (let h = 0; h < 24; h++) hours[h] += overlap(s[1], s[2], t0 + h * 3600000, t0 + (h + 1) * 3600000);
+  const hm = Math.max(1, ...hours);
+  const nightHour = h => sleeps.some(w => overlap(w[0], w[1], t0 + h * 3600000, t0 + (h + 1) * 3600000) > 0);
+
+  el.innerHTML = `
+    <div class="stats">
+      <div>Экран включён<b>${fmt(screenMs)}</b></div>
+      <div>Разблокировок<b>${dayData.unlocks.length}</b></div>
+      <div>Первое / последнее<b>${first ? clock(first) : '—'} / ${last ? clock(last) : '—'}</b></div>
+      <div class="${sleepMs > 60000 ? 'bad' : ''}">В режиме сна<b>${fmt(sleepMs)}</b></div>
+      <div class="${dayData.attempts.length ? 'bad' : ''}">Открыть запрещённое<b>${dayData.attempts.length} раз</b></div>
+    </div>
+    <b>Хронология</b> <span class="muted">— штриховка: время сна</span>
+    <div class="tl">
+      ${sleeps.map(w => `<span class="sleep" style="left:${pct(w[0])};width:${pct(t0 + w[1] - w[0])}"></span>`).join('')}
+      ${screen.map(s => `<span class="scr" style="left:${pct(s[1])};width:${pct(t0 + s[2] - s[1])}"></span>`).join('')}
+      ${apps.map(s => `<span style="left:${pct(s[1])};width:${pct(t0 + s[2] - s[1])};background:${colorOf(s[0])}"
+         title="${clock(s[1])}–${clock(s[2])} ${esc(L[s[0]] || s[0])}"></span>`).join('')}
+    </div>
+    <div class="ticks">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span>${h}</span>`).join('')}</div>
+    <div class="hours">${hours.map((m, h) => `<div class="${nightHour(h) ? 'night' : ''}" style="height:${80 * m / hm}%"
+       title="${h}:00–${h + 1}:00 · ${fmt(m)}"></div>`).join('')}</div>
+    <div class="ticks"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
+    <p class="muted" style="margin:6px 0">Минуты в приложениях по часам. Фиолетовым — часы сна.</p>
+    <b>Сессии</b>
+    <div id="sessList">${apps.slice().reverse().map((s, i) => `<div class="sess${i >= 25 ? ' more hidden' : ''}">
+      <span class="muted">${clock(s[1])}–${clock(s[2])}</span><i style="background:${colorOf(s[0])}"></i>
+      <span>${esc(L[s[0]] || s[0])}${sleeps.some(w => overlap(s[1], s[2], w[0], w[1]) > 0) && !allowed.has(s[0]) ? ' 🌙' : ''}</span>
+      <span class="muted">${fmt(s[2] - s[1])}</span></div>`).join('') || '<p class="muted">Нет</p>'}</div>
+    ${apps.length > 25 ? `<button id="moreSess">Показать все (${apps.length})</button>` : ''}
+    ${dayData.track.length ? '<b style="display:block;margin-top:12px">Маршрут</b><div id="dayMap" class="leaf"></div>' : ''}`;
+  if (dayData.track.length && window.L) dayMap = drawMap($('#dayMap'), null, dayData.track, c.places, false);
+  const mb = $('#moreSess');
+  if (mb) mb.onclick = () => { document.querySelectorAll('#sessList .more').forEach(x => x.classList.remove('hidden')); mb.remove(); };
+}
+
+/** Leaflet map with a route, places and the latest point. Reuses the map if given. */
+function drawMap(el, map, track, places, follow) {
+  const LF = window.L;
+  if (!map || !el.contains(map.getContainer())) {
+    el.innerHTML = ''; el.classList.add('leaf'); el.classList.remove('muted');
+    map = LF.map(el, {zoomControl: true});
+    LF.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(map);
+    map._layer = LF.layerGroup().addTo(map);
+    map.on('click', ev => { if (addingPlace) addPlaceAt(ev.latlng); });
+    map._fitted = false;
+  }
+  map._layer.clearLayers();
+  for (const p of places || []) {
+    LF.circle([p.lat, p.lon], {radius: p.r, color: '#1f9d55', weight: 1, fillOpacity: .12}).addTo(map._layer)
+      .bindTooltip(p.name, {permanent: true, direction: 'center', className: ''});
+  }
+  const pts = track.map(p => [p.lat, p.lon]);
+  if (pts.length > 1) LF.polyline(pts, {color: '#2f6fde', weight: 3, opacity: .7}).addTo(map._layer);
+  track.forEach((p, i) => {
+    const lastPt = i === track.length - 1;
+    LF.circleMarker([p.lat, p.lon], {radius: lastPt ? 7 : 3, color: lastPt ? '#d23f3f' : '#2f6fde', fillOpacity: 1})
+      .addTo(map._layer).bindTooltip(clock(p.ts) + (p.acc ? ` · ±${Math.round(p.acc)} м` : ''));
+  });
+  if (!map._fitted && pts.length) {
+    pts.length > 1 ? map.fitBounds(pts, {padding: [20, 20], maxZoom: 16}) : map.setView(pts[0], 16);
+    map._fitted = true;
+  }
+  return map;
+}
+
+function addPlaceAt(ll) {
+  addingPlace = false; $('#addPlaceHint').classList.add('hidden');
+  const name = prompt('Название места (например, Дом или Школа):');
+  if (!name) return;
+  const r = parseInt(prompt('Радиус в метрах (50–2000):', '150'), 10) || 150;
+  const places = D.config.places.concat([{name: name.trim(), lat: ll.lat, lon: ll.lng, r}]);
+  act(() => api('/api/config', {config: {places}}), 'Место «' + name.trim() + '» добавлено');
 }
 
 function filterApps() {
@@ -422,10 +588,19 @@ $('#appSearch').oninput = filterApps;
 
 document.addEventListener('click', e => {
   const day = e.target.closest('[data-day]');
-  if (day) { selDay = day.dataset.day; render(); return; }
+  if (day) { selDay = day.dataset.day; dayData = null; render(); return; }
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.dataset.cmd) {
+  if (b.dataset.evf) {
+    evFilter = b.dataset.evf; render();
+  } else if (b.id === 'addPlaceBtn') {
+    if (!window.L || !mainMap) { toast('Карта не загрузилась'); return; }
+    addingPlace = true; $('#addPlaceHint').classList.remove('hidden');
+  } else if (b.dataset.delplace) {
+    const i = +b.dataset.delplace, p = D.config.places[i];
+    if (confirm('Удалить место «' + p.name + '»?'))
+      act(() => api('/api/config', {config: {places: D.config.places.filter((_, j) => j !== i)}}), 'Место удалено');
+  } else if (b.dataset.cmd) {
     const names = {bonus:'Добавлено ' + b.dataset.min + ' мин', free:'Ограничения сняты на час',
                    play:'Play Маркет откроется на 15 мин', ring:'Телефон зазвонит на 30 секунд',
                    setup_off:'Режим настройки выключится'};

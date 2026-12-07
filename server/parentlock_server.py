@@ -56,11 +56,16 @@ def open_db(path):
         CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT);
         CREATE TABLE IF NOT EXISTS locations (ts INTEGER, lat REAL, lon REAL, acc REAL);
         CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, used_ms INTEGER, usage TEXT);
+        CREATE TABLE IF NOT EXISTS activity (pkg TEXT, start INTEGER, end INTEGER, PRIMARY KEY (pkg, start));
+        CREATE INDEX IF NOT EXISTS activity_end ON activity(end);
+        CREATE TABLE IF NOT EXISTS marks (kind TEXT, ts INTEGER, PRIMARY KEY (kind, ts));
     """)
-    try:  # which parent the session belongs to (1 = main, 2 = second)
-        conn.execute("ALTER TABLE sessions ADD COLUMN slot INTEGER DEFAULT 1")
-    except sqlite3.OperationalError:
-        pass
+    for sql in ("ALTER TABLE sessions ADD COLUMN slot INTEGER DEFAULT 1",  # 1 = main parent, 2 = second
+                "ALTER TABLE events ADD COLUMN kind TEXT DEFAULT 'info'"):
+        try:
+            conn.execute(sql)
+        except sqlite3.OperationalError:
+            pass
     conn.commit()
     return conn
 
@@ -144,12 +149,71 @@ def clean_config(c):
                             if isinstance(m, (int, float)) and m > 0}
     for k in FLAGS:
         out[k] = bool(c.get(k, False))
+    places = []
+    for p in (c.get("places") or [])[:20]:
+        try:
+            name = str(p["name"]).strip()[:40]
+            lat, lon = float(p["lat"]), float(p["lon"])
+            r = max(50, min(int(p.get("r", 150)), 2000))
+            if name and -90 <= lat <= 90 and -180 <= lon <= 180 and name not in {x["name"] for x in places}:
+                places.append({"name": name, "lat": lat, "lon": lon, "r": r})
+        except (KeyError, TypeError, ValueError):
+            pass
+    out["places"] = places
     return out
 
 
-def add_event(text, ts=None):
-    db.execute("INSERT INTO events(ts,text) VALUES(?,?)", (ts or now_ms(), str(text)[:500]))
-    db.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 500)")
+EVENT_KINDS = {"bypass", "apps", "net", "power", "time", "system", "place", "gap", "info"}
+
+
+def add_event(text, ts=None, kind="info"):
+    kind = kind if kind in EVENT_KINDS else "info"
+    db.execute("INSERT INTO events(ts,text,kind) VALUES(?,?,?)", (ts or now_ms(), str(text)[:500], kind))
+    db.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 3000)")
+
+
+def local_hm(ts, tz_min):
+    return time.strftime("%H:%M", time.gmtime(ts / 1000 + tz_min * 60))
+
+
+def dur_text(ms):
+    m = int(ms // 60000)
+    return f"{m} мин" if m < 60 else f"{m // 60} ч {m % 60:02d} мин"
+
+
+def distance_m(lat1, lon1, lat2, lon2):
+    import math
+    r = 6371000
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def track_places(points, places):
+    """Turns new location points into "Пришёл: Школа" / "Ушёл: Дом" events."""
+    cur = kv_get("place_now")
+    by_name = {p["name"]: p for p in places}
+    if cur and cur not in by_name:
+        cur = None
+    for ts, lat, lon, acc in sorted(points):
+        if acc and acc > 250:
+            continue  # too imprecise to decide
+        if cur:
+            pl = by_name[cur]
+            if distance_m(lat, lon, pl["lat"], pl["lon"]) <= pl["r"] + max(50, acc or 0):
+                continue  # still there (with some slack so it doesn't flicker)
+            add_event(f"Ушёл: {cur}", ts, "place")
+            cur = None
+        best, best_d = None, None
+        for pl in places:
+            d = distance_m(lat, lon, pl["lat"], pl["lon"])
+            if d <= pl["r"] and (best_d is None or d < best_d):
+                best, best_d = pl["name"], d
+        if best:
+            add_event(f"Пришёл: {best}", ts, "place")
+            cur = best
+    kv_set("place_now", cur)
 
 
 def add_command(cmd):
@@ -175,15 +239,23 @@ def api_sync(body):
     cfg = clean_config(kv_get("config", DEFAULT_CONFIG))
 
     if body.get("config") is not None and int(body.get("base_ver", -1)) == ver:
+        places = cfg.get("places", [])  # site-only setting, the phone doesn't send it
         cfg = clean_config(body["config"])
+        cfg["places"] = places
         ver += 1
         kv_set("config", cfg)
         kv_set("config_ver", ver)
 
     state = body.get("state")
+    old_state = kv_get("state", {}) or {}
+    tz = int((state or {}).get("tzOffset", old_state.get("tzOffset", 180)) or 0)
+    last_seen = old_state.get("received")
+    if last_seen and now_ms() - last_seen > 15 * 60_000:
+        add_event(f"Телефон был не на связи {local_hm(last_seen, tz)}–{local_hm(now_ms(), tz)} "
+                  f"({dur_text(now_ms() - last_seen)})", now_ms(), "gap")
     if isinstance(state, dict):
         state["received"] = now_ms()
-        old = kv_get("state", {}) or {}
+        old = old_state
         if "apps" not in state and "apps" in old:
             state["apps"] = old["apps"]
         kv_set("state", state)
@@ -197,7 +269,29 @@ def api_sync(body):
 
     for e in (body.get("events") or [])[:50]:
         if isinstance(e, dict):
-            add_event(e.get("text", ""), int(e.get("ts", now_ms())))
+            add_event(e.get("text", ""), int(e.get("ts", now_ms())), str(e.get("kind", "info")))
+
+    act = body.get("activity")
+    if isinstance(act, dict):
+        for s in (act.get("sessions") or [])[:2000]:
+            try:
+                pkg, start, end = str(s[0])[:200], int(s[1]), int(s[2])
+            except (IndexError, TypeError, ValueError):
+                continue
+            if end > start:
+                db.execute("INSERT INTO activity(pkg,start,end) VALUES(?,?,?) ON CONFLICT(pkg,start) "
+                           "DO UPDATE SET end=MAX(end, excluded.end)", (pkg, start, end))
+        for kind in ("unlocks", "attempts"):
+            for t in (act.get(kind) or [])[:2000]:
+                try:
+                    cur = db.execute("INSERT OR IGNORE INTO marks(kind,ts) VALUES(?,?)", (kind[:-1], int(t)))
+                    if kind == "attempts" and cur.rowcount:
+                        add_event("Попытка открыть заблокированное приложение", int(t), "bypass")
+                except (TypeError, ValueError):
+                    pass
+        cut = now_ms() - 40 * 86400_000
+        db.execute("DELETE FROM activity WHERE end < ?", (cut,))
+        db.execute("DELETE FROM marks WHERE ts < ?", (cut,))
 
     for r in (body.get("requests") or [])[:20]:
         if isinstance(r, dict) and r.get("id"):
@@ -205,13 +299,17 @@ def api_sync(body):
                        (str(r["id"])[:64], str(r.get("type", ""))[:16], str(r.get("text", ""))[:200],
                         "pending", int(r.get("ts", now_ms()))))
 
+    new_points = []
     for p in (body.get("locations") or [])[:50]:
         try:
-            db.execute("INSERT INTO locations(ts,lat,lon,acc) VALUES(?,?,?,?)",
-                       (int(p["ts"]), float(p["lat"]), float(p["lon"]), float(p.get("acc", 0))))
+            pt = (int(p["ts"]), float(p["lat"]), float(p["lon"]), float(p.get("acc", 0)))
+            db.execute("INSERT INTO locations(ts,lat,lon,acc) VALUES(?,?,?,?)", pt)
+            new_points.append(pt)
         except (KeyError, TypeError, ValueError):
             pass
-    db.execute("DELETE FROM locations WHERE ts < ?", (now_ms() - 30 * 86400_000,))
+    if new_points and cfg.get("places"):
+        track_places(new_points, cfg["places"])
+    db.execute("DELETE FROM locations WHERE ts < ?", (now_ms() - 40 * 86400_000,))
 
     rows = db.execute("SELECT id, body FROM commands ORDER BY id").fetchall()
     # An app update restarts the app, so commands after it wait for the next sync
@@ -229,7 +327,7 @@ def api_sync(body):
 def dashboard():
     state = kv_get("state", {}) or {}
     reqs = db.execute("SELECT id,type,text,status,created FROM requests ORDER BY created DESC LIMIT 20").fetchall()
-    events = db.execute("SELECT ts,text FROM events ORDER BY id DESC LIMIT 40").fetchall()
+    events = db.execute("SELECT ts,text,kind FROM events ORDER BY id DESC LIMIT 150").fetchall()
     since = now_ms() - 24 * 3600_000
     locs = db.execute("SELECT ts,lat,lon,acc FROM locations WHERE ts>? ORDER BY ts", (since,)).fetchall()
     last = db.execute("SELECT ts,lat,lon,acc FROM locations ORDER BY ts DESC LIMIT 1").fetchone()
@@ -242,7 +340,7 @@ def dashboard():
         "paired": kv_get("device_token") is not None,
         "pairCode": pair["code"] if pair and pair["expires"] > now_ms() else None,
         "requests": [dict(zip(("id", "type", "text", "status", "created"), r)) for r in reqs],
-        "events": [{"ts": t, "text": x} for t, x in events],
+        "events": [{"ts": t, "text": x, "kind": k or "info"} for t, x, k in events],
         "track": [dict(zip(("ts", "lat", "lon", "acc"), r)) for r in locs],
         "lastLocation": dict(zip(("ts", "lat", "lon", "acc"), last)) if last else None,
         "days": [{"day": d, "usedMs": u, "usage": json.loads(us or "{}")} for d, u, us in days],
@@ -251,7 +349,33 @@ def dashboard():
     }
 
 
+def day_detail(day):
+    """Everything about one local day: app sessions, unlocks, attempts, route, events."""
+    state = kv_get("state", {}) or {}
+    tz = int(state.get("tzOffset", 180) or 0)
+    try:
+        import calendar
+        t0 = calendar.timegm(time.strptime(day, "%Y-%m-%d")) * 1000 - tz * 60_000  # local midnight
+    except ValueError:
+        return 400, {"error": "bad day"}
+    t1 = t0 + 24 * 3600_000
+    sess = db.execute("SELECT pkg,start,end FROM activity WHERE end>? AND start<? ORDER BY start", (t0, t1)).fetchall()
+    marks = db.execute("SELECT kind,ts FROM marks WHERE ts>=? AND ts<? ORDER BY ts", (t0, t1)).fetchall()
+    locs = db.execute("SELECT ts,lat,lon,acc FROM locations WHERE ts>=? AND ts<? ORDER BY ts", (t0, t1)).fetchall()
+    evs = db.execute("SELECT ts,text,kind FROM events WHERE ts>=? AND ts<? ORDER BY ts", (t0, t1)).fetchall()
+    return 200, {
+        "day": day, "start": t0, "tzOffset": tz,
+        "sessions": [[p, max(s, t0), min(e, t1)] for p, s, e in sess],
+        "unlocks": [t for k, t in marks if k == "unlock"],
+        "attempts": [t for k, t in marks if k == "attempt"],
+        "track": [dict(zip(("ts", "lat", "lon", "acc"), r)) for r in locs],
+        "events": [{"ts": t, "text": x, "kind": k or "info"} for t, x, k in evs],
+    }
+
+
 def api_parent(path, body, slot=1):
+    if path == "/api/day":
+        return day_detail(str(body.get("day", ""))[:10])
     if path == "/api/dashboard":
         d = dashboard()
         d["me"] = slot
@@ -508,6 +632,40 @@ def seed_demo():
         use = {p: int(mins * k * 60000) for p, k in split.items()}
         db.execute("INSERT OR REPLACE INTO daily(day,used_ms,usage) VALUES(?,?,?)",
                    (day, mins * 60000, json.dumps(use)))
+
+    # a made-up day: sessions, unlocks, a night attempt, a walk home -> school -> home
+    tz = 180
+    state = kv_get("state"); state["tzOffset"] = tz; kv_set("state", state)
+    midnight = (int(time.time() * 1000) + tz * 60_000) // 86400_000 * 86400_000 - tz * 60_000
+    h = lambda hh, mm=0: midnight + (hh * 60 + mm) * 60_000
+    plan = [("org.telegram.messenger", 7, 5, 7, 12), ("com.google.android.youtube", 7, 15, 7, 40),
+            ("ru.oneme.app", 13, 20, 13, 31), ("com.supercell.brawlstars", 15, 2, 15, 48),
+            ("com.mojang.minecraftpe", 16, 10, 17, 5), ("com.google.android.youtube", 18, 30, 19, 15),
+            ("org.telegram.messenger", 19, 20, 19, 40), ("com.supercell.brawlstars", 20, 0, 20, 25),
+            ("com.android.chrome", 23, 10, 23, 35)]
+    for p, h1, m1, h2, m2 in plan:
+        if h(h2, m2) < now:
+            db.execute("INSERT OR REPLACE INTO activity VALUES(?,?,?)", (p, h(h1, m1), h(h2, m2)))
+    for hh, mm in [(7, 3), (7, 14), (13, 19), (15, 0), (16, 9), (18, 29), (20, 0), (23, 9), (23, 30)]:
+        if h(hh, mm) < now:
+            db.execute("INSERT OR IGNORE INTO marks VALUES('unlock',?)", (h(hh, mm),))
+    if h(23, 31) < now:
+        db.execute("INSERT OR IGNORE INTO marks VALUES('attempt',?)", (h(23, 31),))
+    home, school = (55.7512, 37.6175), (55.7581, 37.6302)
+    cfg = clean_config(kv_get("config")); cfg["places"] = [
+        {"name": "Дом", "lat": home[0], "lon": home[1], "r": 120},
+        {"name": "Школа", "lat": school[0], "lon": school[1], "r": 150}]
+    kv_set("config", cfg)
+    route = [(7, 50, home), (8, 0, (55.7530, 37.6210)), (8, 10, (55.7556, 37.6260)), (8, 20, school),
+             (11, 0, school), (13, 40, school), (13, 50, (55.7556, 37.6260)), (14, 5, home), (18, 0, home)]
+    for hh, mm, (la, lo) in route:
+        if h(hh, mm) < now:
+            db.execute("INSERT INTO locations VALUES(?,?,?,?)", (h(hh, mm), la, lo, 15))
+    for hh, mm, text, kind in [(8, 20, "Ушёл: Дом", "place"), (8, 20, "Пришёл: Школа", "place"),
+                               (13, 50, "Ушёл: Школа", "place"), (14, 5, "Пришёл: Дом", "place"),
+                               (14, 6, "Сеть: Wi-Fi: Home_5G", "net"), (23, 31, "Попытка открыть заблокированное", "bypass")]:
+        if h(hh, mm) < now:
+            add_event(text, h(hh, mm), kind)
     db.commit()
 
 

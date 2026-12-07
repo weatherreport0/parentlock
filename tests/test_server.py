@@ -106,6 +106,37 @@ try:
         if created:
             os.remove(apk)
 
+    # detailed activity, places, day view
+    import calendar
+    day = "2026-12-01"
+    t0 = calendar.timegm(time.strptime(day, "%Y-%m-%d")) * 1000 - 180 * 60_000  # local midnight, UTC+3
+    post("/api/config", {"config": {"places": [{"name": "Дом", "lat": 55.75, "lon": 37.62, "r": 100},
+                                               {"name": "Школа", "lat": 55.76, "lon": 37.64, "r": 150},
+                                               {"name": "", "lat": 1, "lon": 1}]}})
+    assert [p["name"] for p in post("/api/dashboard")["config"]["places"]] == ["Дом", "Школа"]
+    act = {"sessions": [["com.game", t0 + 3600_000, t0 + 3 * 3600_000],
+                        ["__screen__", t0 + 3600_000, t0 + 3 * 3600_000]],
+           "unlocks": [t0 + 3600_000, t0 + 7200_000], "attempts": [t0 + 7300_000]}
+    post("/api/sync", {"base_ver": 0, "state": {"day": day, "tzOffset": 180}, "activity": act,
+                       "locations": [{"ts": t0 + 8 * 3600_000, "lat": 55.75, "lon": 37.62, "acc": 10},
+                                     {"ts": t0 + 9 * 3600_000, "lat": 55.76, "lon": 37.64, "acc": 10}]}, token=tok)
+    # the same session again, now longer (the phone re-sends open sessions) + a duplicate unlock
+    act["sessions"][0][2] = t0 + 4 * 3600_000
+    post("/api/sync", {"base_ver": 0, "state": {"day": day, "tzOffset": 180}, "activity": act}, token=tok)
+    dd = post("/api/day", {"day": day})
+    game = [s for s in dd["sessions"] if s[0] == "com.game"]
+    assert game == [["com.game", t0 + 3600_000, t0 + 4 * 3600_000]], game
+    assert dd["unlocks"] == [t0 + 3600_000, t0 + 7200_000] and dd["attempts"] == [t0 + 7300_000], dd
+    assert len(dd["track"]) == 2 and dd["start"] == t0
+    texts = [e["text"] for e in dd["events"]]
+    assert "Пришёл: Дом" in texts and "Ушёл: Дом" in texts and "Пришёл: Школа" in texts, texts
+    assert any("заблокированное" in t for t in texts), texts
+    assert post("/api/day", {"day": "nonsense"}, expect=400)
+    # phone uploading its rules must not wipe the site-only places
+    ver = post("/api/dashboard")["configVer"]
+    post("/api/sync", {"base_ver": ver, "config": phone_cfg, "state": {"day": day}}, token=tok)
+    assert len(post("/api/dashboard")["config"]["places"]) == 2
+
     # second parent
     d = post("/api/dashboard"); assert d["me"] == 1 and d["hasSecond"] is False
     post("/api/password2", {"current": "wrong", "new": "secondpass1"}, expect=403)

@@ -71,11 +71,27 @@ final class Sync {
     }
 
     static void event(Context c, String text) {
+        event(c, text, kindOf(text));
+    }
+
+    /** kind: bypass, apps, net, power, time, system, info — the site filters "important" ones. */
+    static void event(Context c, String text, String kind) {
         if (!paired(c)) return;
         try {
-            queue(c, "q_events", new JSONObject().put("ts", System.currentTimeMillis()).put("text", text));
+            queue(c, "q_events", new JSONObject().put("ts", System.currentTimeMillis())
+                    .put("text", text).put("kind", kind));
         } catch (Exception ignored) { }
         kick();
+    }
+
+    private static String kindOf(String text) {
+        String t = text.toLowerCase(Locale.ROOT);
+        if (t.contains("pin") || t.contains("статистик") || t.contains("не удаётся заблокировать")) return "bypass";
+        if (t.contains("установлено") || t.contains("удалено") || t.contains("удалить")) return "apps";
+        if (t.contains("батаре") || t.contains("включён") || t.contains("выключается")) return "power";
+        if (t.contains("время") || t.contains("сна")) return "time";
+        if (t.contains("обновл") || t.contains("режим настройки")) return "system";
+        return "info";
     }
 
     /** type: "time" or "app". Returns false if asked too recently. */
@@ -175,10 +191,22 @@ final class Sync {
             if (sendApps) s.put("apps", apps);
             req.put("state", s);
 
+            s.put("tzOffset", java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000);
+
             JSONArray ev = peek(c, "q_events"), rq = peek(c, "q_reqs"), lc = peek(c, "q_locs");
             req.put("events", ev).put("requests", rq).put("locations", lc);
 
+            // Detailed activity since the last successful sync (minus a margin, so open sessions get extended).
+            long actFrom = Math.max(pr.getLong("act_sent", 0) - 15 * 60_000L,
+                    System.currentTimeMillis() - 26 * 3600_000L);
+            long actTo = System.currentTimeMillis();
+            if (st.access) {
+                try { req.put("activity", ActivityLog.since(c, actFrom)); }
+                catch (Exception e) { Log.w(Policy.TAG, "activity", e); }
+            }
+
             JSONObject resp = post(pr.getString("srv_url", ""), "/api/sync", req, pr.getString("srv_token", ""));
+            pr.edit().putLong("act_sent", actTo).apply();
 
             drop(c, "q_events", ev.length());
             drop(c, "q_reqs", rq.length());
