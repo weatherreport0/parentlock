@@ -326,7 +326,10 @@ function render() {
   $('#deviceLine').textContent = seen ? 'Связь: ' + ago(seen) + (s.battery != null ? ' · Батарея ' + s.battery + '%' + (s.charging ? ' ⚡' : '') : '') : '';
   $('#setupWarn').classList.toggle('hidden', !s.setup);
   $('#bgWarn').classList.toggle('hidden', s.bgAllowed !== false || s.exempt === 'ok');
-  const nb = (s.notBlocked || []).map(p => L[p] || p), hid = (s.hidden || []).map(p => L[p] || p);
+  // built-in system tools that can't be blocked are only worth a warning if he actually uses them
+  const userApps = new Set((s.apps || []).filter(a => a.u).map(a => a.p));
+  const nb = (s.notBlocked || []).filter(p => userApps.has(p) || ((s.usage || {})[p] || 0) >= 60000).map(p => L[p] || p);
+  const hid = (s.hidden || []).map(p => L[p] || p);
   $('#blockWarn').textContent = (nb.length ? '⚠️ Android не даёт заблокировать: ' + nb.join(', ') + '. Удалите их или запретите иначе. ' : '')
     + (hid.length ? 'Сейчас скрыты с телефона (их нельзя приостановить): ' + hid.join(', ') + '.' : '');
   $('#blockWarn').classList.toggle('hidden', !nb.length && !hid.length);
