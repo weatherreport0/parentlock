@@ -178,6 +178,7 @@ final class Policy {
         for (String p : Config.set(c, "hidden")) {
             try { d.setApplicationHidden(a, p, false); } catch (Exception ignoredEx) { }
         }
+        try { d.clearUserRestriction(a, UserManager.DISALLOW_INSTALL_APPS); } catch (Exception ignoredEx) { }
         c.stopService(new android.content.Intent(c, GuardService.class));
         try { d.clearResetPasswordToken(a); } catch (Exception ignoredEx) { }
         prefs(c).edit().clear().apply();

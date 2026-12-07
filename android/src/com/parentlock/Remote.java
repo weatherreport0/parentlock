@@ -181,6 +181,12 @@ final class Remote {
             h.setConnectTimeout(15000);
             h.setReadTimeout(60000);
             if (h.getResponseCode() != 200) throw new Exception("сайт ответил " + h.getResponseCode());
+            // The "no installs" fallback for Play Store would block our own update too: lift it for now,
+            // the next rules check after the update puts it back.
+            if (Policy.prefs(c).getBoolean("play_restricted", false)) {
+                Policy.dpm(c).clearUserRestriction(Policy.admin(c), android.os.UserManager.DISALLOW_INSTALL_APPS);
+                Policy.prefs(c).edit().putBoolean("play_restricted", false).apply();
+            }
             PackageInstaller inst = c.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(
                     PackageInstaller.SessionParams.MODE_FULL_INSTALL);

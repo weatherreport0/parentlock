@@ -224,13 +224,31 @@ final class Enforcer {
             return;
         }
 
-        // Some apps can't be suspended (e.g. the default browser on some phones): hide them instead.
+        // Some apps can't be suspended (e.g. the default browser on some phones). Fallbacks:
+        //  - Play Store: forbid installing apps instead;
+        //  - apps the user installed: hide them (data is kept);
+        //  - built-in system apps: leave them alone and report.
         Set<String> hidden = new HashSet<>();
         Set<String> notBlocked = new HashSet<>();
+        boolean playFailed = false;
         for (String p : failed) {
+            if (!Policy.installed(c, p)) continue;
+            if (Policy.PLAY.equals(p)) { playFailed = true; continue; }
             boolean ok = false;
-            try { ok = d.setApplicationHidden(a, p, true) || d.isApplicationHidden(a, p); } catch (Exception ignored) { }
+            if (Remote.userApp(c, p)) {
+                try { ok = d.setApplicationHidden(a, p, true) || d.isApplicationHidden(a, p); } catch (Exception ignored) { }
+            }
             if (ok) hidden.add(p); else notBlocked.add(p);
+        }
+        boolean wasRestricted = Policy.prefs(c).getBoolean("play_restricted", false);
+        if (playFailed != wasRestricted) {
+            try {
+                if (playFailed) d.addUserRestriction(a, android.os.UserManager.DISALLOW_INSTALL_APPS);
+                else d.clearUserRestriction(a, android.os.UserManager.DISALLOW_INSTALL_APPS);
+                Policy.prefs(c).edit().putBoolean("play_restricted", playFailed).apply();
+            } catch (Exception e) {
+                Log.w(Policy.TAG, "install restriction", e);
+            }
         }
         for (String p : prevHidden) {
             if (!hidden.contains(p)) {
