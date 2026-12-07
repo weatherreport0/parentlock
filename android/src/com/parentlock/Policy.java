@@ -146,6 +146,8 @@ final class Policy {
         // App suspension (time limits, sleep, blocked apps, Play Store) and the background service.
         Enforcer.tick(c);
         GuardService.start(c);
+        WakeReceiver.schedule(c);
+        exemptFromPowerLimits(c);
 
         if (log.length() == 0) log.append("Все правила применены.");
         Log.i(TAG, "applyAll: " + log);
@@ -173,6 +175,9 @@ final class Policy {
             s.add(PLAY);
             d.setPackagesSuspended(a, s.toArray(new String[0]), false);
         } catch (Exception ignoredEx) { }
+        for (String p : Config.set(c, "hidden")) {
+            try { d.setApplicationHidden(a, p, false); } catch (Exception ignoredEx) { }
+        }
         c.stopService(new android.content.Intent(c, GuardService.class));
         try { d.clearResetPasswordToken(a); } catch (Exception ignoredEx) { }
         prefs(c).edit().clear().apply();
@@ -241,6 +246,27 @@ final class Policy {
         } catch (Exception e) {
             Log.w(TAG, "private dns", e);
         }
+    }
+
+    /** Asks Android (14+) not to put this app to sleep. Works only where the DPC holds the needed role. */
+    static void exemptFromPowerLimits(Context c) {
+        if (android.os.Build.VERSION.SDK_INT < 34) return;
+        // System API (not in the public SDK): EXEMPT_FROM_APP_STANDBY=0, _HIBERNATION=3, _POWER_RESTRICTIONS=4.
+        java.util.Set<Integer> ex = new java.util.HashSet<>(java.util.Arrays.asList(0, 3, 4));
+        try {
+            DevicePolicyManager.class.getMethod("setApplicationExemptions", String.class, java.util.Set.class)
+                    .invoke(dpm(c), c.getPackageName(), ex);
+            prefs(c).edit().putString("exempt", "ok").apply();
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            prefs(c).edit().putString("exempt", e.getCause() == null ? "error"
+                    : e.getCause().getClass().getSimpleName()).apply();
+        } catch (Exception e) {
+            prefs(c).edit().putString("exempt", e.getClass().getSimpleName()).apply();
+        }
+    }
+
+    static boolean ignoresBatteryLimits(Context c) {
+        return c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName());
     }
 
     static boolean isSecure(Context c) {

@@ -90,6 +90,10 @@
       <div class="bar"><div id="usedBar" style="width:0"></div></div>
       <p class="muted" id="usedLine"></p>
       <p class="muted" id="deviceLine"></p>
+      <p class="muted hidden" id="blockWarn"></p>
+      <p class="muted hidden" id="bgWarn">⚠️ Телефон усыпляет «Защиту» при выключенном экране, поэтому данные приходят
+        с опозданием. На телефоне: «Защита» → «Вход для родителя» → «Разрешить работу в фоне», а в «Использовании батареи»
+        для «Защиты» включите «Разрешить фоновую активность» и «Автозапуск».</p>
       <div class="hidden" id="setupWarn">
         <p class="muted">⚠️ На телефоне включён режим настройки: открыты Play Маркет, установка APK, аккаунты,
           VPN, DNS и отладка через компьютер. Сын может ставить что угодно.</p>
@@ -293,6 +297,11 @@ function render() {
   $('#modeLine').textContent = modes[s.mode] || '';
   $('#deviceLine').textContent = seen ? 'Связь: ' + ago(seen) + (s.battery != null ? ' · Батарея ' + s.battery + '%' + (s.charging ? ' ⚡' : '') : '') : '';
   $('#setupWarn').classList.toggle('hidden', !s.setup);
+  $('#bgWarn').classList.toggle('hidden', s.bgAllowed !== false || s.exempt === 'ok');
+  const nb = (s.notBlocked || []).map(p => L[p] || p), hid = (s.hidden || []).map(p => L[p] || p);
+  $('#blockWarn').textContent = (nb.length ? '⚠️ Android не даёт заблокировать: ' + nb.join(', ') + '. Удалите их или запретите иначе. ' : '')
+    + (hid.length ? 'Сейчас скрыты с телефона (их нельзя приостановить): ' + hid.join(', ') + '.' : '');
+  $('#blockWarn').classList.toggle('hidden', !nb.length && !hid.length);
   $('#lockBtn').textContent = c.locked ? 'Разблокировать' : 'Заблокировать';
   $('#lockBtn').className = c.locked ? 'primary' : '';
 

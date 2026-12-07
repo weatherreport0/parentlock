@@ -163,6 +163,19 @@ public class MainActivity extends Activity {
             button("Открыть настройки доступа", v ->
                     startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
         }
+        if (!Policy.ignoresBatteryLimits(this)) {
+            text("⚠ Телефон усыпляет «Защиту», когда экран выключен: сайт видит данные с опозданием. "
+                    + "Разрешите работу в фоне. На realme ещё откройте «Использование батареи» и включите "
+                    + "«Разрешить фоновую активность» и «Автозапуск».");
+            button("Разрешить работу в фоне", v -> {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:" + getPackageName()));
+                try { startActivity(i); } catch (Exception e) { toast(e.getMessage()); }
+            });
+        }
+        button("Настройки приложения «Защита» (батарея, автозапуск)", v -> startActivity(
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + getPackageName()))));
 
         section("Сайт управления");
         SharedPreferences sp = Policy.prefs(this);

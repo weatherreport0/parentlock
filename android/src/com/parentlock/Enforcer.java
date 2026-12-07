@@ -182,7 +182,9 @@ final class Enforcer {
                 || MODE_SLEEP.equals(st.mode) || MODE_LIMIT.equals(st.mode);
         if (restrictAll) {
             Set<String> allowed = Config.allowed(c);
-            for (String p : launchables(c)) {
+            Set<String> all = launchables(c);
+            all.addAll(Config.set(c, "hidden")); // hidden apps don't show up as launchable
+            for (String p : all) {
                 if (!keep.contains(p) && !allowed.contains(p)) want.add(p);
             }
         }
@@ -194,6 +196,7 @@ final class Enforcer {
         if (!playOpen && Policy.installed(c, Policy.PLAY)) want.add(Policy.PLAY);
 
         apply(c, want);
+        WakeReceiver.scheduleExact(c, nextChange(c, st));
         return st;
     }
 
@@ -201,24 +204,78 @@ final class Enforcer {
         DevicePolicyManager d = Policy.dpm(c);
         ComponentName a = Policy.admin(c);
         Set<String> prev = Config.set(c, "suspended");
+        Set<String> prevHidden = Config.set(c, "hidden");
 
         Set<String> on = new HashSet<>(want);
         Set<String> off = new HashSet<>(prev);
         off.removeAll(want);
 
         Set<String> now = new HashSet<>();
+        Set<String> failed = new HashSet<>();
         try {
             if (!off.isEmpty()) d.setPackagesSuspended(a, off.toArray(new String[0]), false);
             if (!on.isEmpty()) {
-                String[] failed = d.setPackagesSuspended(a, on.toArray(new String[0]), true);
+                String[] f = d.setPackagesSuspended(a, on.toArray(new String[0]), true);
                 now.addAll(on);
-                for (String f : failed) now.remove(f);
+                for (String p : f) { now.remove(p); failed.add(p); }
             }
         } catch (Exception e) {
             Log.w(Policy.TAG, "suspend", e);
             return;
         }
+
+        // Some apps can't be suspended (e.g. the default browser on some phones): hide them instead.
+        Set<String> hidden = new HashSet<>();
+        Set<String> notBlocked = new HashSet<>();
+        for (String p : failed) {
+            boolean ok = false;
+            try { ok = d.setApplicationHidden(a, p, true) || d.isApplicationHidden(a, p); } catch (Exception ignored) { }
+            if (ok) hidden.add(p); else notBlocked.add(p);
+        }
+        for (String p : prevHidden) {
+            if (!hidden.contains(p)) {
+                try { d.setApplicationHidden(a, p, false); } catch (Exception ignored) { }
+            }
+        }
         Config.putSet(c, "suspended", now);
+        Config.putSet(c, "hidden", hidden);
+
+        Set<String> was = Config.set(c, "not_blocked");
+        if (!notBlocked.equals(was)) {
+            Config.putSet(c, "not_blocked", notBlocked);
+            for (String p : notBlocked) {
+                if (!was.contains(p)) Sync.event(c, "⚠️ Не удаётся заблокировать «" + label(c, p) + "» — Android не разрешает");
+            }
+        }
+    }
+
+    /** Next moment the rules change by themselves: sleep start/end, limit runs out, a free window ends, midnight. */
+    static long nextChange(Context c, State st) {
+        long now = System.currentTimeMillis();
+        long day0 = Usage.startOfDay(now);
+        long next = day0 + 24 * 3600_000L + 5_000; // just after midnight: new day, new limit
+        for (int k = -1; k <= 1; k++) {
+            Calendar cal = Calendar.getInstance();
+            cal.setTimeInMillis(day0 + 12 * 3600_000L + k * 24 * 3600_000L);
+            int[] t = sleepFor(c, cal.get(Calendar.DAY_OF_WEEK));
+            if (t == null) continue;
+            long base = Usage.startOfDay(cal.getTimeInMillis());
+            long start = base + t[0] * 60_000L;
+            long end = base + (t[0] < t[1] ? t[1] : 1440 + t[1]) * 60_000L;
+            if (start > now) next = Math.min(next, start);
+            if (end > now) next = Math.min(next, end);
+        }
+        long rem = st.remainingMs();
+        if (MODE_NORMAL.equals(st.mode) && rem > 0) next = Math.min(next, now + rem);
+        for (Map.Entry<String, Integer> en : Config.appLimits(c).entrySet()) {
+            Long used = st.usage.get(en.getKey());
+            long r = en.getValue() * 60_000L - (used == null ? 0 : used);
+            if (r > 0) next = Math.min(next, now + r);
+        }
+        for (long t : new long[]{Config.freeUntil(c), Config.playUntil(c)}) {
+            if (t > now) next = Math.min(next, t);
+        }
+        return Math.max(next, now + 30_000);
     }
 
     /** Short human text, used in the notification and on the child's screen. */

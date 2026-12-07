@@ -151,6 +151,10 @@ final class Sync {
                     .put("usedMs", st.usedMs).put("limitMin", st.limitMin).put("bonusMin", st.bonusMin)
                     .put("setup", Policy.setupMode(c)).put("access", st.access)
                     .put("appVersion", appVersion(c))
+                    .put("bgAllowed", Policy.ignoresBatteryLimits(c))
+                    .put("notBlocked", new JSONArray(Config.set(c, "not_blocked")))
+                    .put("hidden", new JSONArray(Config.set(c, "hidden")))
+                    .put("exempt", Policy.prefs(c).getString("exempt", "?"))
                     .put("day", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()));
             JSONObject usage = new JSONObject();
             for (Map.Entry<String, Long> e : st.usage.entrySet()) usage.put(e.getKey(), e.getValue());
